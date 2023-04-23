@@ -12,23 +12,23 @@ use crate::{
 };
 
 #[repr(transparent)]
-pub(super) struct SyncWrapper<T: BigObject>(pub(super) T);
+pub(crate) struct SyncWrapper<T: BigObject>(pub(crate) T);
 unsafe impl<T: BigObject> Send for SyncWrapper<T> {}
 unsafe impl<T: BigObject> Sync for SyncWrapper<T> {}
 
 #[derive(Clone)]
-pub(super) struct CacheEntry {
-    pub(super) len: u32,
-    pub(super) value: Option<Arc<dyn Any + Send + Sync>>,
+pub(crate) struct CacheEntry {
+    pub(crate) len: u32,
+    pub(crate) value: Option<Arc<dyn Any + Send + Sync>>,
 }
 
-pub(super) struct DbInner {
+pub(crate) struct DbInner {
     pub rocksdb: rocksdb::DB,
     pub cache: Cache<Vec<u8>, CacheEntry>,
 }
 
 pub struct Db<T: BigObject> {
-    pub(super) inner: Arc<RwLock<DbInner>>,
+    pub(crate) inner: Arc<RwLock<DbInner>>,
     pub(crate) root: RefCell<T>,
     _phantom: PhantomData<T>,
 }

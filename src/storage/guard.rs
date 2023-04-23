@@ -1,9 +1,13 @@
 use std::{
+    any::Any,
     cell::{Ref, RefCell},
+    marker::PhantomData,
     mem::swap,
     ops::{Deref, DerefMut},
+    sync::Arc,
 };
 
+use elsa::FrozenVec;
 use parking_lot::{RwLockReadGuard, RwLockUpgradableReadGuard};
 
 use crate::{
@@ -11,10 +15,50 @@ use crate::{
     storage::{
         batch::Batch,
         db::{Db, DbInner},
-        lock_context::LockContext,
         prefix::Prefix,
     },
 };
+
+pub type PhantomContext = PhantomData<*const ()>;
+pub(crate) struct LockContextInner<'a> {
+    pub db: &'a DbInner,
+    pub read_stash: FrozenVec<Arc<dyn Any + Send + Sync>>,
+}
+
+thread_local! {
+    pub(crate) static LOCK_CONTEXT: RefCell<Option<&'static LockContextInner<'static>>> = RefCell::new(None);
+}
+
+pub struct LockContext {
+    _inner: Box<LockContextInner<'static>>,
+    _phantom: PhantomContext,
+}
+
+impl LockContext {
+    pub(crate) fn new(db: &DbInner) -> Self {
+        let inner = Box::new(LockContextInner {
+            db: unsafe { std::mem::transmute(db) },
+            read_stash: FrozenVec::new(),
+        });
+        LOCK_CONTEXT.with(|context| {
+            assert!(context
+                .replace(Some(unsafe { std::mem::transmute(inner.as_ref()) }))
+                .is_none())
+        });
+        Self {
+            _inner: inner,
+            _phantom: PhantomContext::default(),
+        }
+    }
+}
+
+impl Drop for LockContext {
+    fn drop(&mut self) {
+        LOCK_CONTEXT.with(|context| {
+            assert!(context.replace(None).is_some());
+        })
+    }
+}
 
 pub struct RGuard<'a, T: BigObject> {
     _guard: RwLockReadGuard<'a, DbInner>,
@@ -23,7 +67,7 @@ pub struct RGuard<'a, T: BigObject> {
 }
 
 impl<'a, T: BigObject> RGuard<'a, T> {
-    pub(super) fn new(db: &'a Db<T>) -> RGuard<'a, T> {
+    pub(crate) fn new(db: &'a Db<T>) -> RGuard<'a, T> {
         let guard = db.inner.read();
         let context = LockContext::new(&guard);
         RGuard {
@@ -50,7 +94,7 @@ pub struct WGuard<'a, T: BigObject> {
 }
 
 impl<'a, T: BigObject> WGuard<'a, T> {
-    pub(super) fn new(db: &'a Db<T>) -> WGuard<'a, T> {
+    pub(crate) fn new(db: &'a Db<T>) -> WGuard<'a, T> {
         let guard = db.inner.upgradable_read();
         let context = LockContext::new(&guard);
         let root = db.root.borrow().big_clone();

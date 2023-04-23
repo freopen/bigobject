@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    bigobject::{bigmap::KeyRef, BigObject},
+    bigobject::{bigmap::basic::KeyRef, BigObject},
     storage::{
         db::{CacheEntry, DbInner, SyncWrapper},
         prefix::Prefix,
@@ -49,7 +49,7 @@ impl Batch {
         self.rocksdb.delete_range(&from, &to);
         self.cache_prefix_deletes.push(from);
     }
-    pub(super) fn apply(self, db: &DbInner) {
+    pub(crate) fn apply(self, db: &DbInner) {
         db.rocksdb.write(self.rocksdb).unwrap();
         if !self.cache_prefix_deletes.is_empty() {
             db.cache

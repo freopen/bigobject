@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use crate::{bigobject::bigmap::KeyRef, storage::lock_context::LockContext};
+use crate::{bigobject::bigmap::basic::KeyRef, storage::guard::LOCK_CONTEXT};
 
 pub struct Prefix(pub(crate) Vec<u8>);
 
@@ -57,7 +57,16 @@ impl Prefix {
             let mut next = self.0[..nonff].to_vec();
             *next.last_mut().unwrap() += 1;
             next
-        } else if let Some(mut next) = LockContext::last_key() {
+        } else if let Some(mut next) = LOCK_CONTEXT.with(|context| {
+            context
+                .borrow_mut()
+                .unwrap()
+                .db
+                .rocksdb
+                .iterator(rocksdb::IteratorMode::End)
+                .next()
+                .map(|kv| kv.unwrap().0.into_vec())
+        }) {
             next.push(0);
             next
         } else {
