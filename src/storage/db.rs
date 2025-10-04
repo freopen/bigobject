@@ -1,37 +1,68 @@
-use std::{any::Any, cell::RefCell, marker::PhantomData, path::Path, sync::Arc};
-
-use moka::sync::Cache;
-use parking_lot::RwLock;
-
-use crate::{
-    bigobject::BigObject,
-    storage::{
-        guard::{RGuard, WGuard},
-        prefix::Prefix,
-    },
+use std::{
+    any::Any,
+    cell::RefCell,
+    collections::BTreeSet,
+    marker::PhantomData,
+    path::Path,
+    pin::Pin,
+    sync::{atomic::Ordering, Arc},
 };
 
-#[repr(transparent)]
-pub(crate) struct SyncWrapper<T: BigObject>(pub(crate) T);
-unsafe impl<T: BigObject> Send for SyncWrapper<T> {}
-unsafe impl<T: BigObject> Sync for SyncWrapper<T> {}
+use parking_lot::{Mutex, RwLock};
+
+use crate::{
+    storage::{
+        guard::{RGuard, WGuard},
+        tls::{EPOCH_LOWER, EPOCH_UPPER},
+    },
+    BigObject,
+};
 
 #[derive(Clone)]
-pub(crate) struct CacheEntry {
-    pub(crate) len: u32,
-    pub(crate) value: Option<Arc<dyn Any + Send + Sync>>,
+pub struct CacheEntry {
+    pub weight: u64,
+    pub data: Arc<dyn Any + Send + Sync>,
 }
 
+#[derive(Clone)]
+struct Weighter;
+
+impl quick_cache::Weighter<Vec<u8>, CacheEntry> for Weighter {
+    fn weight(&self, _key: &Vec<u8>, value: &CacheEntry) -> u64 {
+        value.weight
+    }
+}
+
+#[derive(Clone, Default)]
+struct ActiveLocks(Arc<Mutex<BTreeSet<u64>>>);
+
+impl ActiveLocks {
+    fn lock(&self) -> u64 {
+        let id = EPOCH_UPPER.fetch_add(1, Ordering::Release) + 1;
+        self.0.lock().insert(id);
+        id
+    }
+    fn unlock(&self, id: u64) {
+        let mut lock = self.0.lock();
+        lock.remove(&id);
+        EPOCH_LOWER.store(
+            lock.first()
+                .cloned()
+                .unwrap_or_else(|| EPOCH_UPPER.load(Ordering::Acquire)),
+            Ordering::SeqCst,
+        );
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct DbInner {
+    pub lock: RwLock<()>,
+    pub cache: quick_cache::sync::Cache<Vec<u8>, CacheEntry, Weighter>,
     pub rocksdb: rocksdb::DB,
-    pub cache: Cache<Vec<u8>, CacheEntry>,
 }
 
-pub struct Db<T: BigObject> {
-    pub(crate) inner: Arc<RwLock<DbInner>>,
-    pub(crate) root: RefCell<T>,
-    _phantom: PhantomData<T>,
-}
+#[derive(Clone, Debug)]
+pub struct Db<T: BigObject + Default>(Pin<Arc<DbInner>>, PhantomData<T>);
 
 fn db_opts() -> rocksdb::Options {
     let mut opts = rocksdb::Options::default();
@@ -45,11 +76,6 @@ fn db_opts() -> rocksdb::Options {
     opts.set_bottommost_compression_type(rocksdb::DBCompressionType::Zstd);
     opts.set_bottommost_compression_options(0, 5, 0, 16 * 1024, true);
     opts.set_bottommost_zstd_max_train_bytes(100 * 16 * 1024, true);
-    opts.set_prefix_extractor(rocksdb::SliceTransform::create(
-        "BigObjectPrefixExtractor",
-        Prefix::extract_prefix,
-        None,
-    ));
     opts.set_optimize_filters_for_hits(true);
     opts.set_bytes_per_sync(1024 * 1024);
     opts.set_allow_concurrent_memtable_write(false);
@@ -69,23 +95,7 @@ fn db_opts() -> rocksdb::Options {
 impl<T: BigObject + Default> Db<T> {
     pub fn open<P: AsRef<Path>>(path: P) -> Self {
         let rocksdb = rocksdb::DB::open(&db_opts(), path).unwrap();
-        let mut root = if let Some(encoded_root) = rocksdb.get([0]).unwrap() {
-            rmp_serde::from_slice(&encoded_root).unwrap()
-        } else {
-            T::default()
-        };
-        let mut prefix = Prefix::new();
-        root.initialize(|| &mut prefix);
-        let cache = Cache::builder()
-            .max_capacity(128 * 1024 * 1024)
-            .weigher(|_key, value: &CacheEntry| value.len)
-            .support_invalidation_closures()
-            .build();
-        Db {
-            inner: Arc::new(RwLock::new(DbInner { rocksdb, cache })),
-            root: RefCell::new(root),
-            _phantom: PhantomData,
-        }
+        Self(Arc::new(RwLock::new(DbInner { rocksdb })), PhantomData)
     }
     pub fn r(&self) -> RGuard<'_, T> {
         RGuard::new(self)

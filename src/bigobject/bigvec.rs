@@ -1,12 +1,10 @@
 use std::ops::{Index, IndexMut};
 
-use bigobject_derive::BigObject;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate as bigobject;
 use crate::{bigobject::BigObject, BigMap};
 
-#[derive(BigObject)]
 pub struct BigVec<T: BigObject> {
     len: u64,
     data: BigMap<u64, T>,

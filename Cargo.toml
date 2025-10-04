@@ -7,14 +7,12 @@ edition = "2021"
 members = ["bigobject_derive"]
 
 [dependencies]
-bigobject_derive = { version = "0.1.0", path = "bigobject_derive" }
-elsa = "1.8.1"
-moka = "0.10.2"
-parking_lot = "0.12.1"
-rmp-serde = "1.1.1"
+parking_lot = { version = "0.12.3", features = ["arc_lock"] }
+cbor4ii = "0.3.3"
 rocksdb = "0.22.0"
-serde = { version = "1.0.159", features = ["derive"] }
-storekey = "0.4.1"
+serde = { version = "1.0.210", features = ["derive"] }
+lexord = { version = "0.1.0", path = "../lexord" }
+quick_cache = "0.6.9"
 
 [dev-dependencies]
 anyhow = "1.0.70"
